@@ -30,14 +30,27 @@ function referenceComparison(id,e){
  finally{db?.close();}
  }
  const g=sources.gBlaku,w=sources.Wowhead;
- const fields={armor:['armor','armor','armor'],intellect:['int','intellect','int'],stamina:['sta','stamina','sta'],spirit:['spi','spirit','spi'],spell_power:['spell_power','spell_power','splpwr'],item_level:['ilvl','item_level',null],required_level:['reqlevel','required_level',null]};
+ const fields={armor:['armor','armor','armor'],intellect:['int','intellect','int'],stamina:['sta','stamina','sta'],spirit:['spi','spirit','spi'],strength:['str','strength','str'],agility:['agi','agility','agi'],spell_power:['spell_power','spell_power','splpwr'],healing:['healing','healing','splheal'],spell_pen:['spell_pen',null,'splpen'],mp5:['mp5','mp5','manargn'],item_level:['ilvl','item_level',null],required_level:['reqlevel','required_level',null],min_damage:['mindmg','min_damage','dmgmin1'],max_damage:['maxdmg','max_damage','dmgmax1'],speed:['speed','speed','speed'],dps:['dps','dps','dps'],buy_price:['buy','buy_price_copper','buyprice'],sell_price:['sell','sell_price_copper','sellprice']};
  const comparison={};
- for(const [key,[ek,gk,wk]] of Object.entries(fields)){
- const values={EverlookDB:e?.[ek]||null,gBlaku:g?.[gk]??null,Wowhead:wk?w?.equip?.[wk]??null:key==='item_level'?w?.base?.level??null:w?.base?.reqlevel??null};
- const known=Object.values(values).filter(v=>typeof v==='number');
- comparison[key]={values,conflict:new Set(known).size>1};
+ const numeric=v=>typeof v==='number'&&Number.isFinite(v)?v:null;
+ const speed=v=>v!=null&&v>=100?v/1000:v;
+ function record(key,values,tolerance=0){
+  const known=Object.values(values).filter(v=>v!==null);
+  comparison[key]={values,conflict:known.length>1&&Math.max(...known)-Math.min(...known)>tolerance,missing:Object.keys(values).filter(k=>values[k]===null),comparable:known.length>=2};
  }
- return {id,sources,comparison,warnings,note:'Reference only. Everlook zero treated as unknown; gBlaku estimated values are not verified; Wowhead cache may be stale. School-specific effects and hit/crit aliases require separate interpretation.'};
+ for(const [key,[ek,gk,wk]] of Object.entries(fields)){
+  let values={EverlookDB:numeric(e?.[ek])||null,gBlaku:gk?numeric(g?.[gk]):null,Wowhead:wk?numeric(w?.equip?.[wk]):key==='item_level'?numeric(w?.base?.level):key==='required_level'?numeric(w?.base?.reqlevel):null};
+  if(key==='speed')values=Object.fromEntries(Object.entries(values).map(([k,v])=>[k,speed(v)]));
+  record(key,values,key==='dps'?0.05:key==='speed'?0.001:0);
+ }
+ const alias=(a,b)=>{const v=[numeric(a),numeric(b)].filter(x=>x!==null&&x!==0);return v.length&&new Set(v).size===1?v[0]:null;};
+ record('hit',{EverlookDB:alias(e?.hit,e?.spell_hit),gBlaku:numeric(g?.hit)||null,Wowhead:alias(w?.equip?.hit,w?.equip?.splhit)});
+ record('crit',{EverlookDB:alias(e?.crit,e?.spell_crit),gBlaku:numeric(g?.crit)||null,Wowhead:alias(w?.equip?.crit,w?.equip?.splcrit)});
+ const source_status={EverlookDB:e?'reference':'unavailable',gBlaku:!g?'unavailable':g.hidden||!g.name?'incomplete':g.estimated===1?'estimated':'reference',Wowhead:!w?'unavailable':w.stale?'stale':'cached'};
+ for(const [name,status] of Object.entries(source_status))if(status!=='reference'&&status!=='cached')warnings.push(name+': '+status);
+ const effect_review={EverlookDB:{effect:e?.effect??null,use:e?.use??null},gBlaku:{effects:g?.effects??null,other_stats:g?.other_stats??null},Wowhead:{tooltip:w?.tooltip??null}};
+
+ return {id,sources,source_status,comparison,effect_review,warnings,note:'Reference only. Everlook zero treated as unknown; gBlaku estimated values are not verified; Wowhead cache may be stale. School-specific effects and hit/crit aliases require separate interpretation.'};
 }
 const tableSchema={type:'string',enum:tables};
 const statKeys=['spell_power','hit','crit','spell_hit','spell_crit','spell_pen','int','sta','spi','armor','mp5','ilvl','healing','reqlevel'];
@@ -81,7 +94,7 @@ for await(const line of rl){
  try{
  let result;
  switch(m.method){
- case 'initialize': result={protocolVersion:['2024-11-05','2025-03-26','2025-06-18','2025-11-25'].includes(m.params?.protocolVersion)?m.params.protocolVersion:'2025-03-26',capabilities:{tools:{}},serverInfo:{name:'forever-data',version:'0.3.0'}};break;
+ case 'initialize': result={protocolVersion:['2024-11-05','2025-03-26','2025-06-18','2025-11-25'].includes(m.params?.protocolVersion)?m.params.protocolVersion:'2025-03-26',capabilities:{tools:{}},serverInfo:{name:'forever-data',version:'0.3.1'}};break;
  case 'ping':result={};break;
  case 'tools/list':result={tools};break;
  case 'tools/call':try{result={content:[{type:'text',text:JSON.stringify({source:'EverlookDB local reference',data:call(m.params.name,m.params.arguments||{})})}]};}catch(e){result={isError:true,content:[{type:'text',text:e.message}]};}break;
