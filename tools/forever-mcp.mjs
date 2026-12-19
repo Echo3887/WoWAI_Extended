@@ -57,7 +57,7 @@ function referenceComparison(id,e){
  return {id,sources,source_status,comparison,effect_review,warnings,note:'Reference only. Everlook zero treated as unknown; gBlaku estimated values are not verified; Wowhead cache may be stale. School-specific effects and hit/crit aliases require separate interpretation.'};
 }
 function schoolEffect(e,school){
- const raw=typeof e?.effect==='string'?e.effect:'';
+ const raw=typeof e?.effect==='string'?e.effect.replace(/\s+\/\s+/g,'\n'):'';
  const matches=[...raw.matchAll(new RegExp('(?:^|[\\n;])\\s*Equip:\\s*Increases damage done by '+school+' spells(?: and effects)? by up to (\\d+(?:\\.\\d+)?)\\.?','gi'))];
  const values=[...new Set(matches.map(m=>Number(m[1])))];
  return values.length===1?values[0]:null;
@@ -126,6 +126,20 @@ function rankUpgrades(a){
  const mask=row?.class_mask;
  if(bit&&row?.estimated===0&&Number.isInteger(mask)&&mask>0&&mask<=2047&&!(mask&bit))return 'excluded';
  const qs=[...(rewardIndex.get(Number(r.id))||[])];
+ for(const m of String(r.source_ids||'').matchAll(/(?:^|,\s*)quest:(\d+)/gi)){const q=load('quests').byId.get(Number(m[1]));if(q&&!qs.includes(q))qs.push(q);}
+ const faction=String(a.faction||'').toLowerCase();
+ const opposite=faction==='horde'?'alliance':faction==='alliance'?'horde':'';
+ if(opposite&&qs.length&&qs.every(q=>String(q.faction||'').toLowerCase()===opposite)&&String(r.source||'').toLowerCase()==='quest')return 'faction_restricted';
+ if(opposite&&String(r.source||'').toLowerCase()==='vendor'){
+ const vendors=[...String(r.source_ids||'').matchAll(/(?:^|,\s*)vendor:(\d+)/gi)].map(m=>Number(m[1]));
+ const knownAlliance=new Set([12782,12777]),knownHorde=new Set([14581,12792]);
+ const blocked=opposite==='alliance'?knownAlliance:knownHorde;
+ if(vendors.length&&vendors.every(id=>blocked.has(id)))return 'faction_restricted';
+ }
+ if(a.professions&&typeof a.professions==='object'){
+ const req=String(r.text||'').match(/(?:^|\s\/\s)Requires (Engineering|Tailoring|Leatherworking|Blacksmithing|Alchemy|Enchanting|Skinning|Mining|Herbalism)\s*\((\d+)\)/i);
+ if(req){const skills=Object.fromEntries(Object.entries(a.professions).map(([k,v])=>[k.toLowerCase(),v]));if((skills[req[1].toLowerCase()]??0)<Number(req[2]))return 'profession_restricted';}
+ }
  const direct=load('quests').byId.get(Number(r.reward_quest));
  if(direct&&!qs.includes(direct))qs.push(direct);
  const restricted=q=>{
@@ -135,7 +149,7 @@ function rankUpgrades(a){
  if(qs.length&&qs.every(restricted)&&String(r.source||'').toLowerCase().includes('quest'))return 'quest_restricted';
  return 'unverified';
  };
- const candidates=d.rows.filter(r=>r.id!==current.id&&!r.internal&&r.obtainable!==0&&eq(r.slot,slot)&&(!a.allowed_types?.length?(!type||eq(r.type,type)):a.allowed_types.some(t=>eq(r.type,t)))&&(!category||eq(r.category,category))&&Number(r.reqlevel)>0&&Number(r.reqlevel)<=level&&eligibility(r)!=='excluded'&&eligibility(r)!=='quest_restricted');
+ const candidates=d.rows.filter(r=>r.id!==current.id&&!r.internal&&r.obtainable!==0&&eq(r.slot,slot)&&(!a.allowed_types?.length?(!type||eq(r.type,type)):a.allowed_types.some(t=>eq(r.type,t)))&&(!category||eq(r.category,category))&&Number(r.reqlevel)>0&&Number(r.reqlevel)<=level&&eligibility(r)==='unverified');
  const score=r=>Object.entries(weights).reduce((s,[k,v])=>s+(r[k]??0)*v,0);
  const preview=r=>({shadow_power:schoolEffect(r,'shadow')??0,fire_power:schoolEffect(r,'fire')??0,spell_power:Number(r.spell_power)||0,hit_pct:Math.max(Number(r.hit)||0,Number(r.spell_hit)||0),crit_pct:Math.max(Number(r.crit)||0,Number(r.spell_crit)||0),intellect:Number(r.int)||0,stamina:Number(r.sta)||0,spirit:Number(r.spi)||0,spell_penetration:Number(r.spell_pen)||0,mp5:Number(r.mp5)||0,armor:Number(r.armor)||0});
  const shortlist=candidates.map(r=>({r,score:score(preview(r))})).sort((x,y)=>y.score-x.score||x.r.id-y.r.id).slice(0,30);
@@ -150,7 +164,7 @@ function rankUpgrades(a){
 const tableSchema={type:'string',enum:tables};
 const statKeys=['spell_power','hit','crit','spell_hit','spell_crit','spell_pen','int','sta','spi','armor','mp5','ilvl','healing','reqlevel'];
 const tools=[
- {name:'rank_upgrades',description:'Provisional same-slot equipment shortlist with explicit user stat weights. Not class eligibility or DPS validation.',inputSchema:{type:'object',properties:{current_id:{type:'integer'},character_class:{type:'string',enum:['warrior','paladin','hunter','rogue','priest','shaman','mage','warlock','druid']},allowed_types:{type:'array',items:{type:'string'},maxItems:10},slot:{type:'string'},type:{type:'string'},category:{type:'string'},max_required_level:{type:'integer',minimum:1,maximum:60},weights:{type:'object',additionalProperties:{type:'number'}},limit:{type:'integer',minimum:1,maximum:15}},required:['current_id','weights'],additionalProperties:false}},
+ {name:'rank_upgrades',description:'Provisional same-slot equipment shortlist with explicit user stat weights. Not class eligibility or DPS validation.',inputSchema:{type:'object',properties:{current_id:{type:'integer'},faction:{type:'string',enum:['horde','alliance']},professions:{type:'object',description:'Complete character profession skill list; omitted professions treated as absent',additionalProperties:{type:'integer',minimum:0}},character_class:{type:'string',enum:['warrior','paladin','hunter','rogue','priest','shaman','mage','warlock','druid']},allowed_types:{type:'array',items:{type:'string'},maxItems:10},slot:{type:'string'},type:{type:'string'},category:{type:'string'},max_required_level:{type:'integer',minimum:1,maximum:60},weights:{type:'object',additionalProperties:{type:'number'}},limit:{type:'integer',minimum:1,maximum:15}},required:['current_id','weights'],additionalProperties:false}},
  {name:'calculate_stats',description:'Calculate partial numeric base equipment totals and optionally compare two complete item ID lists. Preserve duplicate IDs per equipped slot; no buffs or set effects.',inputSchema:{type:'object',properties:{ids:{type:'array',items:{type:'integer'},minItems:1,maxItems:20},compare_ids:{type:'array',items:{type:'integer'},minItems:1,maxItems:20}},required:['ids'],additionalProperties:false}},
  {name:'get_record',description:'Read one or up to 20 EverlookDB reference records by id or ids, including source fields for comparison. Not live or independently verified.',inputSchema:{type:'object',properties:{table:tableSchema,compare_sources:{type:'boolean',description:'For items, include local gBlaku and Wowhead references and numeric differences'},id:{type:'integer'},ids:{type:'array',items:{type:'integer'},minItems:1,maxItems:20}},required:['table'],additionalProperties:false}},
  {name:'search_records',description:'Search local reference names. Optional case-insensitive exact slot, type, category or profession, level bounds, and multiple numeric requirements. Generic hit/crit are shared in Forever; do not sum aliases.',inputSchema:{type:'object',properties:{table:tableSchema,query:{type:'string'},slot:{type:'string'},profession:{type:'string'},type:{type:'string'},category:{type:'string'},max_required_level:{type:'integer'},min_item_level:{type:'integer'},max_item_level:{type:'integer'},requirements:{type:'object',properties:Object.fromEntries(statKeys.map(k=>[k,{type:'number'}])),additionalProperties:false},offset:{type:'integer',minimum:0},stat:{type:'string',enum:statKeys},minimum:{type:'number'},limit:{type:'integer',minimum:1,maximum:30}},required:['table'],additionalProperties:false}},
@@ -198,7 +212,7 @@ for await(const line of rl){
  try{
  let result;
  switch(m.method){
- case 'initialize': result={protocolVersion:['2024-11-05','2025-03-26','2025-06-18','2025-11-25'].includes(m.params?.protocolVersion)?m.params.protocolVersion:'2025-03-26',capabilities:{tools:{}},serverInfo:{name:'forever-data',version:'0.5.2'}};break;
+ case 'initialize': result={protocolVersion:['2024-11-05','2025-03-26','2025-06-18','2025-11-25'].includes(m.params?.protocolVersion)?m.params.protocolVersion:'2025-03-26',capabilities:{tools:{}},serverInfo:{name:'forever-data',version:'0.5.3'}};break;
  case 'ping':result={};break;
  case 'tools/list':result={tools};break;
  case 'tools/call':try{result={content:[{type:'text',text:JSON.stringify({source:'EverlookDB local reference',data:call(m.params.name,m.params.arguments||{})})}]};}catch(e){result={isError:true,content:[{type:'text',text:e.message}]};}break;
