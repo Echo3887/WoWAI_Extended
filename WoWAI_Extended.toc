@@ -1,0 +1,6 @@
+## Interface: 16001
+## Title: WoW AI Extended
+## Notes: Compact read-only equipment and character context
+## Version: 0.1.0
+## Dependencies: WoWAI
+Core.lua
