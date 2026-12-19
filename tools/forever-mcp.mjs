@@ -1,5 +1,6 @@
 // Read-only local MCP server, newline-delimited JSON-RPC over stdio.
 import fs from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
 import readline from 'node:readline';
 const root = process.env.FOREVER_DATA_DIR || 'D:/WoW-AI/Forever-Data';
@@ -17,10 +18,31 @@ function load(table) {
   const entry = {rows, byId:new Map(rows.map(r=>[Number(r.id),r])),mtime:stat.mtimeMs,size:stat.size};
   indexes.set(table,entry); return entry;
 }
+function referenceComparison(id,e){
+ const sources={EverlookDB:e||null};
+ const warnings=[];
+ for(const [name,file,sql] of [
+ ['gBlaku',path.join(root,'reference','wow_forever.db'),'SELECT * FROM items WHERE id=?'],
+ ['Wowhead',path.join(root,'items.sqlite'),'SELECT fetched_at,data FROM items WHERE id=?']]){
+ let db;
+ try{db=new DatabaseSync(file,{readOnly:true});const row=db.prepare(sql).get(id);sources[name]=row?(name==='Wowhead'?{...JSON.parse(row.data),fetched_at:row.fetched_at,stale:Date.now()-row.fetched_at>=7*86400000}:row):null;}
+ catch(err){warnings.push(name+': '+err.message);}
+ finally{db?.close();}
+ }
+ const g=sources.gBlaku,w=sources.Wowhead;
+ const fields={armor:['armor','armor','armor'],intellect:['int','intellect','int'],stamina:['sta','stamina','sta'],spirit:['spi','spirit','spi'],spell_power:['spell_power','spell_power','splpwr'],item_level:['ilvl','item_level',null],required_level:['reqlevel','required_level',null]};
+ const comparison={};
+ for(const [key,[ek,gk,wk]] of Object.entries(fields)){
+ const values={EverlookDB:e?.[ek]||null,gBlaku:g?.[gk]??null,Wowhead:wk?w?.equip?.[wk]??null:key==='item_level'?w?.base?.level??null:w?.base?.reqlevel??null};
+ const known=Object.values(values).filter(v=>typeof v==='number');
+ comparison[key]={values,conflict:new Set(known).size>1};
+ }
+ return {id,sources,comparison,warnings,note:'Reference only. Everlook zero treated as unknown; gBlaku estimated values are not verified; Wowhead cache may be stale. School-specific effects and hit/crit aliases require separate interpretation.'};
+}
 const tableSchema={type:'string',enum:tables};
 const statKeys=['spell_power','hit','crit','spell_hit','spell_crit','spell_pen','int','sta','spi','armor','mp5','ilvl','healing','reqlevel'];
 const tools=[
- {name:'get_record',description:'Read one or up to 20 EverlookDB reference records by id or ids, including source fields for comparison. Not live or independently verified.',inputSchema:{type:'object',properties:{table:tableSchema,id:{type:'integer'},ids:{type:'array',items:{type:'integer'},minItems:1,maxItems:20}},required:['table'],additionalProperties:false}},
+ {name:'get_record',description:'Read one or up to 20 EverlookDB reference records by id or ids, including source fields for comparison. Not live or independently verified.',inputSchema:{type:'object',properties:{table:tableSchema,compare_sources:{type:'boolean',description:'For items, include local gBlaku and Wowhead references and numeric differences'},id:{type:'integer'},ids:{type:'array',items:{type:'integer'},minItems:1,maxItems:20}},required:['table'],additionalProperties:false}},
  {name:'search_records',description:'Search local reference names. Optional case-insensitive exact slot, type, category or profession, level bounds, and multiple numeric requirements. Generic hit/crit are shared in Forever; do not sum aliases.',inputSchema:{type:'object',properties:{table:tableSchema,query:{type:'string'},slot:{type:'string'},profession:{type:'string'},type:{type:'string'},category:{type:'string'},max_required_level:{type:'integer'},min_item_level:{type:'integer'},max_item_level:{type:'integer'},requirements:{type:'object',properties:Object.fromEntries(statKeys.map(k=>[k,{type:'number'}])),additionalProperties:false},offset:{type:'integer',minimum:0},stat:{type:'string',enum:statKeys},minimum:{type:'number'},limit:{type:'integer',minimum:1,maximum:30}},required:['table'],additionalProperties:false}},
  {name:'database_status',description:'Report local export counts and file timestamps.',inputSchema:{type:'object',properties:{},additionalProperties:false}}
 ];
@@ -29,7 +51,7 @@ function call(name,a){
  if(name==='database_status')return tables.map(table=>{try{const d=load(table);return {table,count:d.rows.length,modified:new Date(d.mtime).toISOString()};}catch(e){return {table,error:e.message};}});
  const d=load(a.table);
  if(name==='get_record'){
-  const get=id=>d.byId.get(Number(id))||{unavailable:true,id};
+  const get=id=>a.compare_sources&&a.table==='items'?referenceComparison(Number(id),d.byId.get(Number(id))):d.byId.get(Number(id))||{unavailable:true,id};
   if(Array.isArray(a.ids))return [...new Set(a.ids)].slice(0,20).map(get);
   if(!Number.isSafeInteger(a.id))throw Error('Provide id or ids');
   return get(a.id);
@@ -59,7 +81,7 @@ for await(const line of rl){
  try{
  let result;
  switch(m.method){
- case 'initialize': result={protocolVersion:['2024-11-05','2025-03-26','2025-06-18','2025-11-25'].includes(m.params?.protocolVersion)?m.params.protocolVersion:'2025-03-26',capabilities:{tools:{}},serverInfo:{name:'forever-data',version:'0.2.0'}};break;
+ case 'initialize': result={protocolVersion:['2024-11-05','2025-03-26','2025-06-18','2025-11-25'].includes(m.params?.protocolVersion)?m.params.protocolVersion:'2025-03-26',capabilities:{tools:{}},serverInfo:{name:'forever-data',version:'0.3.0'}};break;
  case 'ping':result={};break;
  case 'tools/list':result={tools};break;
  case 'tools/call':try{result={content:[{type:'text',text:JSON.stringify({source:'EverlookDB local reference',data:call(m.params.name,m.params.arguments||{})})}]};}catch(e){result={isError:true,content:[{type:'text',text:e.message}]};}break;
