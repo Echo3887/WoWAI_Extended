@@ -89,9 +89,34 @@ function calculateEquipment(ids){
  });
  return {items,totals,coverage,school_totals:Object.fromEntries(['shadow','fire','frost','arcane','nature','holy'].map(k=>[k,totals.spell_power+totals[k+'_power']])),note:'Partial sums of explicitly mapped numeric base item fields only; absent fields are unknown, not verified zero. Excludes set bonuses, enchants, buffs, talents, temporary effects, healing-only conversion and unparsed effects. Conflicts excluded. Duplicate IDs count per slot. No equipment eligibility validation.'};
 }
+function rankUpgrades(a){
+ const d=load('items'),current=d.byId.get(a.current_id);
+ if(!current)throw Error('Current item not found');
+ const weights=a.weights;
+ const keys=['spell_power','shadow_power','fire_power','hit_pct','crit_pct','intellect','stamina','spirit','spell_penetration','mp5','armor'];
+ if(!weights||!Object.keys(weights).length||Object.entries(weights).some(([k,v])=>!keys.includes(k)||!Number.isFinite(v)||v<0||v>1000))throw Error('Provide explicit nonnegative stat weights');
+ const eq=(x,y)=>String(x??'').toLowerCase()===String(y??'').toLowerCase();
+ const slot=a.slot||current.slot;
+ if(!slot)throw Error('Unknown slot');
+ const type=a.type||current.type;
+ const category=a.category||current.category;
+ const level=a.max_required_level??60;
+ const candidates=d.rows.filter(r=>r.id!==current.id&&!r.internal&&r.obtainable!==0&&eq(r.slot,slot)&&(!type||eq(r.type,type))&&(!category||eq(r.category,category))&&Number(r.reqlevel)>0&&Number(r.reqlevel)<=level);
+ const score=r=>Object.entries(weights).reduce((s,[k,v])=>s+(r[k]??0)*v,0);
+ const preview=r=>({spell_power:Number(r.spell_power)||0,hit_pct:Math.max(Number(r.hit)||0,Number(r.spell_hit)||0),crit_pct:Math.max(Number(r.crit)||0,Number(r.spell_crit)||0),intellect:Number(r.int)||0,stamina:Number(r.sta)||0,spirit:Number(r.spi)||0,spell_penetration:Number(r.spell_pen)||0,mp5:Number(r.mp5)||0,armor:Number(r.armor)||0});
+ const shortlist=candidates.map(r=>({r,score:score(preview(r))})).sort((x,y)=>y.score-x.score||x.r.id-y.r.id).slice(0,30);
+ const base=calculateEquipment([a.current_id]);
+ const results=shortlist.map(({r})=>{
+ const calc=calculateEquipment([Number(r.id)]);
+ const delta=Object.fromEntries(keys.map(k=>[k,calc.totals[k]-base.totals[k]]));
+ return {id:r.id,name:r.name,delta,score:score(delta),set:r.set||null,set_change:(current.set||null)!==(r.set||null),source:r.source,source_names:r.source_names,required_level:r.reqlevel,warnings:calc.items[0].warnings,coverage:calc.coverage};
+ }).sort((x,y)=>y.score-x.score||x.id-y.id);
+ return {current_id:a.current_id,current_set:current.set||null,weights,candidate_count:candidates.length,shortlist_count:shortlist.length,base_coverage:base.coverage,base_warnings:base.items[0].warnings,results:results.slice(0,Math.max(1,Math.min(15,Number(a.limit)||10))),note:'Provisional shortlist, not exhaustive BiS. Initial ranking uses Everlook numeric fields only, excluding school-specific effects. Unknown values contribute zero to partial scores. Class restrictions, unique-equipped rules, set bonuses, enchants, and actual DPS are not validated. Verify candidates before recommending.'};
+}
 const tableSchema={type:'string',enum:tables};
 const statKeys=['spell_power','hit','crit','spell_hit','spell_crit','spell_pen','int','sta','spi','armor','mp5','ilvl','healing','reqlevel'];
 const tools=[
+ {name:'rank_upgrades',description:'Provisional same-slot equipment shortlist with explicit user stat weights. Not class eligibility or DPS validation.',inputSchema:{type:'object',properties:{current_id:{type:'integer'},slot:{type:'string'},type:{type:'string'},category:{type:'string'},max_required_level:{type:'integer',minimum:1,maximum:60},weights:{type:'object',additionalProperties:{type:'number'}},limit:{type:'integer',minimum:1,maximum:15}},required:['current_id','weights'],additionalProperties:false}},
  {name:'calculate_stats',description:'Calculate partial numeric base equipment totals and optionally compare two complete item ID lists. Preserve duplicate IDs per equipped slot; no buffs or set effects.',inputSchema:{type:'object',properties:{ids:{type:'array',items:{type:'integer'},minItems:1,maxItems:20},compare_ids:{type:'array',items:{type:'integer'},minItems:1,maxItems:20}},required:['ids'],additionalProperties:false}},
  {name:'get_record',description:'Read one or up to 20 EverlookDB reference records by id or ids, including source fields for comparison. Not live or independently verified.',inputSchema:{type:'object',properties:{table:tableSchema,compare_sources:{type:'boolean',description:'For items, include local gBlaku and Wowhead references and numeric differences'},id:{type:'integer'},ids:{type:'array',items:{type:'integer'},minItems:1,maxItems:20}},required:['table'],additionalProperties:false}},
  {name:'search_records',description:'Search local reference names. Optional case-insensitive exact slot, type, category or profession, level bounds, and multiple numeric requirements. Generic hit/crit are shared in Forever; do not sum aliases.',inputSchema:{type:'object',properties:{table:tableSchema,query:{type:'string'},slot:{type:'string'},profession:{type:'string'},type:{type:'string'},category:{type:'string'},max_required_level:{type:'integer'},min_item_level:{type:'integer'},max_item_level:{type:'integer'},requirements:{type:'object',properties:Object.fromEntries(statKeys.map(k=>[k,{type:'number'}])),additionalProperties:false},offset:{type:'integer',minimum:0},stat:{type:'string',enum:statKeys},minimum:{type:'number'},limit:{type:'integer',minimum:1,maximum:30}},required:['table'],additionalProperties:false}},
@@ -100,6 +125,7 @@ const tools=[
 function compact(r){return Object.fromEntries(Object.entries(r).filter(([k,v])=>v!==''&&v!==0&&v!==null&&k!=='text'&&k!=='description'));}
 function call(name,a){
  if(name==='database_status')return tables.map(table=>{try{const d=load(table);return {table,count:d.rows.length,modified:new Date(d.mtime).toISOString()};}catch(e){return {table,error:e.message};}});
+ if(name==='rank_upgrades')return rankUpgrades(a);
  if(name==='calculate_stats'){
  const base=calculateEquipment(a.ids);
  if(!a.compare_ids)return base;
@@ -138,7 +164,7 @@ for await(const line of rl){
  try{
  let result;
  switch(m.method){
- case 'initialize': result={protocolVersion:['2024-11-05','2025-03-26','2025-06-18','2025-11-25'].includes(m.params?.protocolVersion)?m.params.protocolVersion:'2025-03-26',capabilities:{tools:{}},serverInfo:{name:'forever-data',version:'0.4.0'}};break;
+ case 'initialize': result={protocolVersion:['2024-11-05','2025-03-26','2025-06-18','2025-11-25'].includes(m.params?.protocolVersion)?m.params.protocolVersion:'2025-03-26',capabilities:{tools:{}},serverInfo:{name:'forever-data',version:'0.5.0'}};break;
  case 'ping':result={};break;
  case 'tools/list':result={tools};break;
  case 'tools/call':try{result={content:[{type:'text',text:JSON.stringify({source:'EverlookDB local reference',data:call(m.params.name,m.params.arguments||{})})}]};}catch(e){result={isError:true,content:[{type:'text',text:e.message}]};}break;
