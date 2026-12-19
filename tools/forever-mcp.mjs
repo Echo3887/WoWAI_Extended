@@ -91,6 +91,8 @@ function calculateEquipment(ids){
  totals[k]+=value;coverage[k]++;
  }
  if(!e&&!w)warnings.push('No primary reference');
+ if(!Object.keys(stats).length)warnings.push('No mapped numeric attributes; zero totals are not verified');
+ if(/shadow|fire|frost|arcane|nature|holy/i.test(String(e?.effect||''))&&!Object.keys(stats).some(k=>k.endsWith('_power')&&k!=='spell_power'))warnings.push('School-related effect text requires review');
  return {id,name:e?.name??w?.name??null,stats,warnings,set:e?.set??null};
  });
  return {items,totals,coverage,school_totals:Object.fromEntries(['shadow','fire','frost','arcane','nature','holy'].map(k=>[k,totals.spell_power+totals[k+'_power']])),note:'Partial sums of explicitly mapped numeric base item fields only; absent fields are unknown, not verified zero. Excludes set bonuses, enchants, buffs, talents, temporary effects, healing-only conversion and unparsed effects. Conflicts excluded. Duplicate IDs count per slot. No equipment eligibility validation.'};
@@ -112,12 +114,25 @@ function rankUpgrades(a){
  const bit=classBits[String(a.character_class||'').toLowerCase()];
  const restrictions=new Map();
  if(bit){try{classDb=new DatabaseSync(path.join(root,'reference','wow_forever.db'),{readOnly:true});for(const row of classDb.prepare('SELECT id,class_mask,estimated FROM items WHERE class_mask IS NOT NULL').all())restrictions.set(row.id,row);}catch{}finally{classDb?.close();}}
+ const rewardIndex=new Map();
+ const questRows=load('quests').rows;
+ const idsFrom=v=>Array.isArray(v)?v.flatMap(idsFrom):typeof v==='number'&&Number.isSafeInteger(v)?[v]:typeof v==='string'&&/^\s*\d+(?:\s*[,;|]\s*\d+)*\s*$/.test(v)?v.split(/[,;|]/).map(Number):[];
+ for(const q of questRows)for(const id of new Set([...idsFrom(q.reward_ids),...idsFrom(q.choice_ids)])){
+ if(!rewardIndex.has(id))rewardIndex.set(id,[]);
+ rewardIndex.get(id).push(q);
+ }
  const eligibility=r=>{
  const row=restrictions.get(Number(r.id));
  const mask=row?.class_mask;
  if(bit&&row?.estimated===0&&Number.isInteger(mask)&&mask>0&&mask<=2047&&!(mask&bit))return 'excluded';
- const quest=Number(r.reward_quest);
- if(bit&&quest>0){try{const q=load('quests').byId.get(quest);const names=String(q?.class||'').toLowerCase().match(/warrior|paladin|hunter|rogue|priest|shaman|mage|warlock|druid/g);if(names?.length&&!names.includes(String(a.character_class).toLowerCase()))return 'quest_restricted';}catch{}}
+ const qs=[...(rewardIndex.get(Number(r.id))||[])];
+ const direct=load('quests').byId.get(Number(r.reward_quest));
+ if(direct&&!qs.includes(direct))qs.push(direct);
+ const restricted=q=>{
+ const names=String(q.class||'').toLowerCase().match(/warrior|paladin|hunter|rogue|priest|shaman|mage|warlock|druid/g);
+ return !!(bit&&names?.length&&!names.includes(String(a.character_class).toLowerCase()));
+ };
+ if(qs.length&&qs.every(restricted)&&String(r.source||'').toLowerCase().includes('quest'))return 'quest_restricted';
  return 'unverified';
  };
  const candidates=d.rows.filter(r=>r.id!==current.id&&!r.internal&&r.obtainable!==0&&eq(r.slot,slot)&&(!a.allowed_types?.length?(!type||eq(r.type,type)):a.allowed_types.some(t=>eq(r.type,t)))&&(!category||eq(r.category,category))&&Number(r.reqlevel)>0&&Number(r.reqlevel)<=level&&eligibility(r)!=='excluded'&&eligibility(r)!=='quest_restricted');
@@ -183,7 +198,7 @@ for await(const line of rl){
  try{
  let result;
  switch(m.method){
- case 'initialize': result={protocolVersion:['2024-11-05','2025-03-26','2025-06-18','2025-11-25'].includes(m.params?.protocolVersion)?m.params.protocolVersion:'2025-03-26',capabilities:{tools:{}},serverInfo:{name:'forever-data',version:'0.5.1'}};break;
+ case 'initialize': result={protocolVersion:['2024-11-05','2025-03-26','2025-06-18','2025-11-25'].includes(m.params?.protocolVersion)?m.params.protocolVersion:'2025-03-26',capabilities:{tools:{}},serverInfo:{name:'forever-data',version:'0.5.2'}};break;
  case 'ping':result={};break;
  case 'tools/list':result={tools};break;
  case 'tools/call':try{result={content:[{type:'text',text:JSON.stringify({source:'EverlookDB local reference',data:call(m.params.name,m.params.arguments||{})})}]};}catch(e){result={isError:true,content:[{type:'text',text:e.message}]};}break;
