@@ -56,9 +56,43 @@ function referenceComparison(id,e){
 
  return {id,sources,source_status,comparison,effect_review,warnings,note:'Reference only. Everlook zero treated as unknown; gBlaku estimated values are not verified; Wowhead cache may be stale. School-specific effects and hit/crit aliases require separate interpretation.'};
 }
+function calculateEquipment(ids){
+ if(!Array.isArray(ids)||ids.length<1||ids.length>20||ids.some(id=>!Number.isSafeInteger(id)||id<=0))throw Error('Provide 1–20 positive item IDs, one per equipped slot');
+ const d=load('items');
+ const mapping={spell_power:['spell_power','splpwr'],shadow_power:[null,'shasplpwr'],fire_power:[null,'firsplpwr'],frost_power:[null,'frosplpwr'],arcane_power:[null,'arcsplpwr'],nature_power:[null,'natsplpwr'],holy_power:[null,'holsplpwr'],intellect:['int','int'],stamina:['sta','sta'],spirit:['spi','spi'],armor:['armor','armor'],spell_penetration:['spell_pen','splpen'],mp5:['mp5','manargn'],hit_pct:['hit','hitstrkpct'],crit_pct:['crit','critstrkpct']};
+ const num=v=>typeof v==='number'&&Number.isFinite(v)?v:null;
+ const totals=Object.fromEntries(Object.keys(mapping).map(k=>[k,0]));
+ const coverage=Object.fromEntries(Object.keys(mapping).map(k=>[k,0]));
+ const items=ids.map(id=>{
+ const ref=referenceComparison(id,d.byId.get(id)),e=ref.sources.EverlookDB,w=ref.sources.Wowhead;
+ const stats={},warnings=[];
+ for(const [k,[ek,wk]] of Object.entries(mapping)){
+ let ev=ek?num(e?.[ek]):null;
+ let wv=!w?.stale?num(w?.equip?.[wk]):null;
+ if(k==='hit_pct'||k==='crit_pct'){
+ const aliases=k==='hit_pct'?[e?.hit,e?.spell_hit]:[e?.crit,e?.spell_crit];
+ const wa=k==='hit_pct'?[wv,!w?.stale?num(w?.equip?.splhitstrkpct):null]:[wv,!w?.stale?num(w?.equip?.splcritstrkpct):null];
+ const unique=a=>[...new Set(a.filter(v=>num(v)!==null&&v!==0))];
+ const x=unique(aliases),y=unique(wa);
+ if(x.length>1||y.length>1){warnings.push(k+' conflicting aliases; excluded');continue;}
+ ev=x[0]??null;wv=y[0]??null;
+ }
+ if(ev===0)ev=null;
+ if(wv!==null&&ev!==null&&wv!==ev){warnings.push(k+' source conflict; excluded');continue;}
+ const value=wv??ev;
+ if(value===null)continue;
+ stats[k]={value,source:wv!==null?(ev!==null?'Wowhead+EverlookDB':'Wowhead'):'EverlookDB'};
+ totals[k]+=value;coverage[k]++;
+ }
+ if(!e&&!w)warnings.push('No primary reference');
+ return {id,name:e?.name??w?.name??null,stats,warnings,set:e?.set??null};
+ });
+ return {items,totals,coverage,school_totals:Object.fromEntries(['shadow','fire','frost','arcane','nature','holy'].map(k=>[k,totals.spell_power+totals[k+'_power']])),note:'Partial sums of explicitly mapped numeric base item fields only; absent fields are unknown, not verified zero. Excludes set bonuses, enchants, buffs, talents, temporary effects, healing-only conversion and unparsed effects. Conflicts excluded. Duplicate IDs count per slot. No equipment eligibility validation.'};
+}
 const tableSchema={type:'string',enum:tables};
 const statKeys=['spell_power','hit','crit','spell_hit','spell_crit','spell_pen','int','sta','spi','armor','mp5','ilvl','healing','reqlevel'];
 const tools=[
+ {name:'calculate_stats',description:'Calculate partial numeric base equipment totals and optionally compare two complete item ID lists. Preserve duplicate IDs per equipped slot; no buffs or set effects.',inputSchema:{type:'object',properties:{ids:{type:'array',items:{type:'integer'},minItems:1,maxItems:20},compare_ids:{type:'array',items:{type:'integer'},minItems:1,maxItems:20}},required:['ids'],additionalProperties:false}},
  {name:'get_record',description:'Read one or up to 20 EverlookDB reference records by id or ids, including source fields for comparison. Not live or independently verified.',inputSchema:{type:'object',properties:{table:tableSchema,compare_sources:{type:'boolean',description:'For items, include local gBlaku and Wowhead references and numeric differences'},id:{type:'integer'},ids:{type:'array',items:{type:'integer'},minItems:1,maxItems:20}},required:['table'],additionalProperties:false}},
  {name:'search_records',description:'Search local reference names. Optional case-insensitive exact slot, type, category or profession, level bounds, and multiple numeric requirements. Generic hit/crit are shared in Forever; do not sum aliases.',inputSchema:{type:'object',properties:{table:tableSchema,query:{type:'string'},slot:{type:'string'},profession:{type:'string'},type:{type:'string'},category:{type:'string'},max_required_level:{type:'integer'},min_item_level:{type:'integer'},max_item_level:{type:'integer'},requirements:{type:'object',properties:Object.fromEntries(statKeys.map(k=>[k,{type:'number'}])),additionalProperties:false},offset:{type:'integer',minimum:0},stat:{type:'string',enum:statKeys},minimum:{type:'number'},limit:{type:'integer',minimum:1,maximum:30}},required:['table'],additionalProperties:false}},
  {name:'database_status',description:'Report local export counts and file timestamps.',inputSchema:{type:'object',properties:{},additionalProperties:false}}
@@ -66,6 +100,12 @@ const tools=[
 function compact(r){return Object.fromEntries(Object.entries(r).filter(([k,v])=>v!==''&&v!==0&&v!==null&&k!=='text'&&k!=='description'));}
 function call(name,a){
  if(name==='database_status')return tables.map(table=>{try{const d=load(table);return {table,count:d.rows.length,modified:new Date(d.mtime).toISOString()};}catch(e){return {table,error:e.message};}});
+ if(name==='calculate_stats'){
+ const base=calculateEquipment(a.ids);
+ if(!a.compare_ids)return base;
+ const alternative=calculateEquipment(a.compare_ids);
+ return {base,alternative,delta:Object.fromEntries(Object.keys(base.totals).map(k=>[k,alternative.totals[k]-base.totals[k]])),school_delta:Object.fromEntries(Object.keys(base.school_totals).map(k=>[k,alternative.school_totals[k]-base.school_totals[k]])),note:'Differences of partial sums, not guaranteed actual gear changes; inspect coverage and warnings.'};
+ }
  const d=load(a.table);
  if(name==='get_record'){
   const get=id=>a.compare_sources&&a.table==='items'?referenceComparison(Number(id),d.byId.get(Number(id))):d.byId.get(Number(id))||{unavailable:true,id};
@@ -76,7 +116,7 @@ function call(name,a){
  if(name==='search_records'){
   const q=String(a.query||'').toLowerCase();
   const stat=a.stat;
-  if(stat&&!tools[1].inputSchema.properties.stat.enum.includes(stat))throw Error('Unsupported stat');
+  if(stat&&!statKeys.includes(stat))throw Error('Unsupported stat');
   const value=(r,k=stat)=>k==='hit'||k==='spell_hit'?Math.max(Number(r.hit)||0,Number(r.spell_hit)||0):k==='crit'||k==='spell_crit'?Math.max(Number(r.crit)||0,Number(r.spell_crit)||0):Number(r[k])||0;
   const eq=(x,y)=>String(x??'').toLowerCase()===String(y).toLowerCase();
   const req=Object.entries(a.requirements||{});
@@ -98,7 +138,7 @@ for await(const line of rl){
  try{
  let result;
  switch(m.method){
- case 'initialize': result={protocolVersion:['2024-11-05','2025-03-26','2025-06-18','2025-11-25'].includes(m.params?.protocolVersion)?m.params.protocolVersion:'2025-03-26',capabilities:{tools:{}},serverInfo:{name:'forever-data',version:'0.3.2'}};break;
+ case 'initialize': result={protocolVersion:['2024-11-05','2025-03-26','2025-06-18','2025-11-25'].includes(m.params?.protocolVersion)?m.params.protocolVersion:'2025-03-26',capabilities:{tools:{}},serverInfo:{name:'forever-data',version:'0.4.0'}};break;
  case 'ping':result={};break;
  case 'tools/list':result={tools};break;
  case 'tools/call':try{result={content:[{type:'text',text:JSON.stringify({source:'EverlookDB local reference',data:call(m.params.name,m.params.arguments||{})})}]};}catch(e){result={isError:true,content:[{type:'text',text:e.message}]};}break;
