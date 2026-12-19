@@ -121,7 +121,22 @@ function rankUpgrades(a){
  if(!rewardIndex.has(id))rewardIndex.set(id,[]);
  rewardIndex.get(id).push(q);
  }
+ const factionEvidence=r=>{
+ const faction=String(a.faction||'').toLowerCase();
+ const opposite=faction==='horde'?'alliance':faction==='alliance'?'horde':'';
+ const knownReputation={'the league of arathor':'alliance','the defilers':'horde'};
+ const reqs=[...String(r.text||'').matchAll(/(?:^|\s\/\s)Requires ([^/]+?)\s+-\s+(Friendly|Honored|Revered|Exalted)(?=\s\/\s|$)/gi)];
+ const warnings=[];
+ let blocked=false;
+ for(const m of reqs){const name=m[1].trim().toLowerCase(),side=knownReputation[name];if(side&&side===opposite)blocked=true;else if(!side)warnings.push('Reputation faction unverified: '+m[1]);}
+ const vendors=[...String(r.source_ids||'').matchAll(/(?:^|,\s*)vendor:(\d+)/gi)].map(m=>Number(m[1]));
+ const knownAlliance=new Set([12782,12777]),knownHorde=new Set([14581,12792]);
+ const opposing=opposite==='alliance'?knownAlliance:knownHorde;
+ if(opposite&&vendors.some(id=>opposing.has(id))&&!vendors.every(id=>opposing.has(id)))warnings.push('Mixed vendor sources: faction availability unverified');
+ return {blocked,warnings};
+ };
  const eligibility=r=>{
+ if(factionEvidence(r).blocked)return 'faction_restricted';
  const row=restrictions.get(Number(r.id));
  const mask=row?.class_mask;
  if(bit&&row?.estimated===0&&Number.isInteger(mask)&&mask>0&&mask<=2047&&!(mask&bit))return 'excluded';
@@ -157,7 +172,7 @@ function rankUpgrades(a){
  const results=shortlist.map(({r})=>{
  const calc=calculateEquipment([Number(r.id)]);
  const delta=Object.fromEntries(keys.map(k=>[k,calc.totals[k]-base.totals[k]]));
- return {id:r.id,name:r.name,eligibility:eligibility(r),delta,score:score(delta),set:r.set||null,set_change:(current.set||null)!==(r.set||null),source:r.source,source_names:r.source_names,required_level:r.reqlevel,warnings:calc.items[0].warnings,coverage:calc.coverage};
+ return {id:r.id,name:r.name,eligibility:eligibility(r),delta,score:score(delta),set:r.set||null,set_change:(current.set||null)!==(r.set||null),source:r.source,source_names:r.source_names,required_level:r.reqlevel,warnings:[...calc.items[0].warnings,...factionEvidence(r).warnings],coverage:calc.coverage};
  }).sort((x,y)=>y.score-x.score||x.id-y.id);
  return {current_id:a.current_id,current_set:current.set||null,weights,candidate_count:candidates.length,shortlist_count:shortlist.length,base_coverage:base.coverage,base_warnings:base.items[0].warnings,results:results.slice(0,Math.max(1,Math.min(15,Number(a.limit)||10))),note:'Provisional shortlist, not exhaustive BiS. Initial ranking uses Everlook numeric fields and narrowly matched permanent school effects; unmatched effects may be missing. Unknown values contribute zero to partial scores. Class eligibility remains unverified despite exclusion filters; unique-equipped rules, set bonuses, enchants, and actual DPS are not validated. Verify candidates before recommending.'};
 }
@@ -212,7 +227,7 @@ for await(const line of rl){
  try{
  let result;
  switch(m.method){
- case 'initialize': result={protocolVersion:['2024-11-05','2025-03-26','2025-06-18','2025-11-25'].includes(m.params?.protocolVersion)?m.params.protocolVersion:'2025-03-26',capabilities:{tools:{}},serverInfo:{name:'forever-data',version:'0.5.3'}};break;
+ case 'initialize': result={protocolVersion:['2024-11-05','2025-03-26','2025-06-18','2025-11-25'].includes(m.params?.protocolVersion)?m.params.protocolVersion:'2025-03-26',capabilities:{tools:{}},serverInfo:{name:'forever-data',version:'0.5.3.1'}};break;
  case 'ping':result={};break;
  case 'tools/list':result={tools};break;
  case 'tools/call':try{result={content:[{type:'text',text:JSON.stringify({source:'EverlookDB local reference',data:call(m.params.name,m.params.arguments||{})})}]};}catch(e){result={isError:true,content:[{type:'text',text:e.message}]};}break;
