@@ -40,12 +40,16 @@ function referenceComparison(id,e){
  }
  for(const [key,[ek,gk,wk]] of Object.entries(fields)){
   let values={EverlookDB:numeric(e?.[ek])||null,gBlaku:gk?numeric(g?.[gk]):null,Wowhead:wk?numeric(w?.equip?.[wk]):key==='item_level'?numeric(w?.base?.level):key==='required_level'?numeric(w?.base?.reqlevel):null};
+  if(key==='required_level')values=Object.fromEntries(Object.entries(values).map(([k,v])=>[k,v===0?null:v]));
   if(key==='speed')values=Object.fromEntries(Object.entries(values).map(([k,v])=>[k,speed(v)]));
   record(key,values,key==='dps'?0.05:key==='speed'?0.001:0);
  }
  const alias=(a,b)=>{const v=[numeric(a),numeric(b)].filter(x=>x!==null&&x!==0);return v.length&&new Set(v).size===1?v[0]:null;};
  record('hit',{EverlookDB:alias(e?.hit,e?.spell_hit),gBlaku:numeric(g?.hit)||null,Wowhead:alias(w?.equip?.hit,w?.equip?.splhit)});
  record('crit',{EverlookDB:alias(e?.crit,e?.spell_crit),gBlaku:numeric(g?.crit)||null,Wowhead:alias(w?.equip?.crit,w?.equip?.splcrit)});
+ for(const [key,wk] of Object.entries({shadow_power:'shasplpwr',fire_power:'firsplpwr',frost_power:'frosplpwr',arcane_power:'arcsplpwr',nature_power:'natsplpwr',holy_power:'holsplpwr'})){
+  record(key,{EverlookDB:null,gBlaku:null,Wowhead:numeric(w?.equip?.[wk])});
+ }
  const source_status={EverlookDB:e?'reference':'unavailable',gBlaku:!g?'unavailable':g.hidden||!g.name?'incomplete':g.estimated===1?'estimated':'reference',Wowhead:!w?'unavailable':w.stale?'stale':'cached'};
  for(const [name,status] of Object.entries(source_status))if(status!=='reference'&&status!=='cached')warnings.push(name+': '+status);
  const effect_review={EverlookDB:{effect:e?.effect??null,use:e?.use??null},gBlaku:{effects:g?.effects??null,other_stats:g?.other_stats??null},Wowhead:{tooltip:w?.tooltip??null}};
@@ -94,7 +98,7 @@ for await(const line of rl){
  try{
  let result;
  switch(m.method){
- case 'initialize': result={protocolVersion:['2024-11-05','2025-03-26','2025-06-18','2025-11-25'].includes(m.params?.protocolVersion)?m.params.protocolVersion:'2025-03-26',capabilities:{tools:{}},serverInfo:{name:'forever-data',version:'0.3.1'}};break;
+ case 'initialize': result={protocolVersion:['2024-11-05','2025-03-26','2025-06-18','2025-11-25'].includes(m.params?.protocolVersion)?m.params.protocolVersion:'2025-03-26',capabilities:{tools:{}},serverInfo:{name:'forever-data',version:'0.3.2'}};break;
  case 'ping':result={};break;
  case 'tools/list':result={tools};break;
  case 'tools/call':try{result={content:[{type:'text',text:JSON.stringify({source:'EverlookDB local reference',data:call(m.params.name,m.params.arguments||{})})}]};}catch(e){result={isError:true,content:[{type:'text',text:e.message}]};}break;
